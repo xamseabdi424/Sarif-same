@@ -1,5 +1,5 @@
 
-name: Build Sarif-same Android APK
+name: SARIF-SAME Android APK Builder
 
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '20'
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -30,20 +30,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check Project
+      - name: Verify Project
         run: |
-          ls -la
-          test -f package.json || {
-            echo "ERROR: package.json not found"
-            exit 1
-          }
+          echo "Checking Sarif-same project"
+          test -f package.json
+          cat package.json
 
-      - name: Install Dependencies
+      - name: Install Project Dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Install Capacitor
+      - name: Install Capacitor 7
         run: |
-          npm install --legacy-peer-deps \
+          npm install --legacy-peer-deps --no-audit --no-fund \
             @capacitor/core@7 \
             @capacitor/cli@7 \
             @capacitor/android@7
@@ -51,42 +49,48 @@ jobs:
       - name: Build Web Application
         run: npm run build
 
-      - name: Detect Web Folder
+      - name: Find Web Build Folder
         run: |
           if [ -d dist ]; then
             echo "WEB_DIR=dist" >> $GITHUB_ENV
           elif [ -d build ]; then
             echo "WEB_DIR=build" >> $GITHUB_ENV
           else
-            echo "ERROR: Build folder not found"
+            echo "ERROR: No web build folder found"
             exit 1
           fi
 
-      - name: Configure Capacitor
+      - name: Create Capacitor Configuration
         run: |
-          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "Sarif-same" "com.garoose.sarifsame" --web-dir="$WEB_DIR"
-          fi
+          rm -f capacitor.config.ts capacitor.config.js
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.garoose.sarifsame",
+            "appName": "Sarif-same",
+            "webDir": "dist",
+            "bundledWebRuntime": false
+          }
+          EOF
+          sed -i "s/\"webDir\": \"dist\"/\"webDir\": \"$WEB_DIR\"/" capacitor.config.json
 
-      - name: Add Android
+      - name: Add Android Platform
         run: |
-          if [ ! -d android ]; then
-            npx cap add android
-          fi
+          npx cap add android
 
-      - name: Sync Android
-        run: npx cap sync android
+      - name: Synchronize Android
+        run: |
+          npx cap sync android
 
-      - name: Build APK
+      - name: Build Release APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
-      - name: Upload APK
+      - name: Upload Sarif-same APK
         uses: actions/upload-artifact@v4
         with:
-          name: Sarif-same-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: SARIF-SAME-ANDROID-APK
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 30
