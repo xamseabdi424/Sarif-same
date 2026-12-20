@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Sarif-same APK
     runs-on: ubuntu-latest
 
     steps:
@@ -23,7 +23,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -33,37 +32,43 @@ jobs:
 
       - name: Check Project
         run: |
-          echo "Checking project files..."
           ls -la
-          test -f package.json || (echo "package.json not found" && exit 1)
+          test -f package.json || {
+            echo "ERROR: package.json not found"
+            exit 1
+          }
 
       - name: Install Dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Capacitor
-        run: npm install --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+        run: |
+          npm install --legacy-peer-deps \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7
 
       - name: Build Web Application
         run: npm run build
 
-      - name: Detect Web Build Folder
+      - name: Detect Web Folder
         run: |
           if [ -d dist ]; then
             echo "WEB_DIR=dist" >> $GITHUB_ENV
           elif [ -d build ]; then
             echo "WEB_DIR=build" >> $GITHUB_ENV
           else
-            echo "Web build folder not found"
+            echo "ERROR: Build folder not found"
             exit 1
           fi
 
-      - name: Initialize Capacitor
+      - name: Configure Capacitor
         run: |
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             npx cap init "Sarif-same" "com.garoose.sarifsame" --web-dir="$WEB_DIR"
           fi
 
-      - name: Add Android Platform
+      - name: Add Android
         run: |
           if [ ! -d android ]; then
             npx cap add android
@@ -81,7 +86,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Sarif-same-Android-APK
+          name: Sarif-same-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
