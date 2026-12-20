@@ -1,6 +1,7 @@
 import {
   ActivationState,
   AppConfig,
+  CallerState,
   DEFAULT_CONFIG,
   IssuedKeyRecord,
   ParseFailureLog,
@@ -15,6 +16,7 @@ const STORAGE_KEYS = {
   transactions: 'sarif_same_transactions_v1',
   failures: 'sarif_same_parse_failures_v1',
   issuedKeys: 'sarif_same_issued_keys_v1',
+  callerStats: 'sarif_same_caller_stats_v1',
 };
 
 export function createSeedTransactions(forwardingPhone: string): TransactionRecord[] {
@@ -492,3 +494,37 @@ export function triggerDownload(filename: string, content: Blob | string, mimeTy
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+export const DEFAULT_CALLER_STATE: CallerState = {
+  isRunning: false,
+  sessionDialCount: 0,
+  totalDialCount: 0,
+  sessionSentCount: 0,
+  sessionSentUsd: 0,
+  intervalSeconds: 2,
+  expressMode: true,
+  lastAction: 'Starting Caller waa joogsaday (FIFO Express Ready).',
+  lastCalledAt: null,
+  stoppedAt: null,
+};
+
+export function loadCallerState(): CallerState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.callerStats);
+    if (!raw) return DEFAULT_CALLER_STATE;
+    const parsed = JSON.parse(raw) as Partial<CallerState>;
+    return {
+      ...DEFAULT_CALLER_STATE,
+      ...parsed,
+      // Always boot stopped for safety after reload
+      isRunning: false,
+    };
+  } catch {
+    return DEFAULT_CALLER_STATE;
+  }
+}
+
+export function saveCallerState(state: CallerState): void {
+  localStorage.setItem(STORAGE_KEYS.callerStats, JSON.stringify(state));
+}
+

@@ -18,6 +18,7 @@ export function SmsMonitorScreen({
   onToggleMonitoring,
   onToggleStrictSender,
   onProcessSms,
+  onProcessBatchSms,
   onClearFailures,
 }: {
   config: AppConfig;
@@ -26,6 +27,10 @@ export function SmsMonitorScreen({
   onToggleMonitoring: () => void;
   onToggleStrictSender: () => void;
   onProcessSms: (sender: string, text: string, launchUssd: boolean) => void;
+  onProcessBatchSms?: (
+    sender: string,
+    messages: string[],
+  ) => { queued: number; rejected: number };
   onClearFailures: () => void;
 }) {
   const [sender, setSender] = useState('eDahab');
@@ -76,6 +81,23 @@ export function SmsMonitorScreen({
     } catch {
       setLastActionMsg('Ogolaanshaha clipboard-ka waa la diiday — fadlan si toos ah ugu dheji (Ctrl+V / Paste) SMS Message Body.');
     }
+  };
+
+  const handleBatchQueue = () => {
+    if (!onProcessBatchSms) return;
+    const chunks = rawSms
+      .split(/(?=Tix\s*:)|\n\s*\n+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 10);
+    if (chunks.length === 0) {
+      setLastActionMsg('Geli ugu yaraan hal SMS si loogu daro FIFO Queue-ga.');
+      return;
+    }
+    const { queued, rejected } = onProcessBatchSms(sender, chunks);
+    setLastActionMsg(
+      `Batch FIFO: ${queued} SMS sax ah waa la safay (queued), ${rejected} waa la diiday (duplicate ama khalad).`,
+    );
+    setTimeout(() => setLastActionMsg(null), 5500);
   };
 
   const dialHref = `tel:${encodeURIComponent(config.ussdCode)}`;
@@ -190,6 +212,15 @@ export function SmsMonitorScreen({
             >
               Process & Save Only
             </button>
+            {onProcessBatchSms && (
+              <button
+                type="button"
+                onClick={handleBatchQueue}
+                className="px-4 py-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Batch Queue (Multiple SMS)
+              </button>
+            )}
             <a
               href={dialHref}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#060B14] hover:bg-slate-900 border border-emerald-500/40 text-emerald-300 text-xs font-medium transition-colors whitespace-nowrap"

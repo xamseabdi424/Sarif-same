@@ -107,6 +107,10 @@ dependencies {
     // Background reliability
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
+    // Biometric authentication (Face ID / Fingerprint bound to device)
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+
     // Testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
@@ -137,6 +141,7 @@ dependencies {
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <uses-feature android:name="android.hardware.telephony" android:required="true" />
 
@@ -273,6 +278,14 @@ object EdahabSmsParser {
     ): SmsParseResult {
         val normalized = rawSms.replace(Regex("\\\\s+"), " ").trim()
         if (normalized.length < 20) return SmsParseResult.Rejected("MALFORMED", "Message too short")
+
+        val actKeyRegex = Regex("\\\\bACT-\\\\d{8}-[DA]-[A-F0-9]{16}\\\\b", RegexOption.IGNORE_CASE)
+        if (actKeyRegex.containsMatchIn(normalized)) {
+            return SmsParseResult.Rejected(
+                "ACTIVATION_KEY_SMS",
+                "Kani waa Active Key (ACT-...), ma aha SMS sarif — lama dialer-gareynayo."
+            )
+        }
 
         if (strictSender) {
             val cleanSender = sender.lowercase().replace(Regex("[^a-z0-9]"), "")
@@ -678,6 +691,150 @@ object PermissionsAndAccessibilityManager {
 `,
   },
   {
+    path: 'app/src/main/java/com/sarifsame/edahab/security/BiometricAuthHelper.kt',
+    language: 'kotlin',
+    summary: 'Device-bound AndroidX BiometricPrompt helper for Face ID / Fingerprint unlock (User & Admin)',
+    content: `package com.sarifsame.edahab.security
+
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+
+/**
+ * Authenticates User or Admin with the phone's enrolled Face ID / Fingerprint.
+ * Binds strictly to the local device hardware — no biometric data ever leaves the phone.
+ */
+object BiometricAuthHelper {
+
+    private const val ALLOWED_AUTHENTICATORS = BIOMETRIC_STRONG or BIOMETRIC_WEAK
+
+    fun canAuthenticate(activity: FragmentActivity): Boolean {
+        val manager = BiometricManager.from(activity)
+        return manager.canAuthenticate(ALLOWED_AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    fun authenticate(
+        activity: FragmentActivity,
+        title: String = "SARIF SAME — Fur App-ka",
+        subtitle: String = "Isticmaal Face ID ama Farahaaga (Fingerprint)",
+        negativeButtonText: String = "Cancel",
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!canAuthenticate(activity)) {
+            onError("Qalabkan ma laha Face ID / Fingerprint diyaar ah.")
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(activity)
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                onSuccess()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                onError(errString.toString())
+            }
+
+            override fun onAuthenticationFailed() {
+                super.onAuthenticationFailed()
+                onError("Xaqiijinta way fashilantay — dib u isku day.")
+            }
+        }
+
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setNegativeButtonText(negativeButtonText)
+            .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
+            .build()
+
+        BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/main/java/com/sarifsame/edahab/ussd/EdahabFifoCallerQueue.kt',
+    language: 'kotlin',
+    summary: 'Thread-safe FIFO USSD queue with single-flight lock, dial counters, and instant Stop Caller safety',
+    content: `package com.sarifsame.edahab.ussd
+
+import java.math.BigDecimal
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+data class QueuedTransferJob(
+    val tix: String,
+    val exchangedUsd: BigDecimal,
+    val forwardingPhone: String,
+    val customerName: String
+)
+
+/**
+ * Strict FIFO (First-In, First-Out) USSD queue for incoming eDahab exchange SMS.
+ * Guarantees:
+ *  - Only ONE USSD session runs at a time (single-flight lock).
+ *  - New SMS arriving mid-process are safely queued behind the current job.
+ *  - Duplicate TIX jobs are ignored.
+ *  - stopAll() halts further dialing immediately without losing queued records.
+ */
+object EdahabFifoCallerQueue {
+    private val queue = ConcurrentLinkedQueue<QueuedTransferJob>()
+    private val inFlight = AtomicBoolean(false)
+    private val running = AtomicBoolean(false)
+    private val seenTix = ConcurrentLinkedQueue<String>()
+
+    val sessionDialCount = AtomicInteger(0)
+    val sessionSentCount = AtomicInteger(0)
+
+    fun isRunning(): Boolean = running.get()
+
+    fun queueSize(): Int = queue.size
+
+    fun enqueue(job: QueuedTransferJob): Boolean {
+        if (seenTix.contains(job.tix)) return false
+        seenTix.add(job.tix)
+        return queue.offer(job)
+    }
+
+    fun startCaller() {
+        running.set(true)
+    }
+
+    fun stopAll() {
+        running.set(false)
+        inFlight.set(false)
+    }
+
+    fun acquireNextIfIdle(): QueuedTransferJob? {
+        if (!running.get()) return null
+        if (!inFlight.compareAndSet(false, true)) return null
+        val next = queue.poll()
+        if (next == null) {
+            inFlight.set(false)
+            return null
+        }
+        sessionDialCount.incrementAndGet()
+        return next
+    }
+
+    fun markCompleted(success: Boolean) {
+        if (success) {
+            sessionSentCount.incrementAndGet()
+        }
+        inFlight.set(false)
+    }
+}
+`,
+  },
+  {
     path: 'SOMALI_INSTALL_GUIDE.md',
     language: 'markdown',
     summary: 'Hagaha rakibaadda, dejinta, iyo ogolaanshaha barnaamijka SARIF SAME (Af-Soomaali)',
@@ -705,13 +862,15 @@ object PermissionsAndAccessibilityManager {
 ## 4. Ogolaanshaha Muhiimka ah (Permissions)
 - **RECEIVE_SMS / READ_SMS:** Si uu barnaamijku u akhriyo SMS-yada eDahab kaliya.
 - **CALL_PHONE:** Si uu u waco koodhka \`10500#\`.
+- **USE_BIOMETRIC:** Si User-ka iyo Admin-kuba ugu furaan app-ka **Face ID / Fingerprint** ku xidhan taleefanka.
 - **Accessibility Service (SARIF SAME):** Kaliya haddii aad rabto in menu-ga USSD si otomaatig ah loo buuxiyo.
 - **Battery Optimization:** Dooro **Unrestricted** si aan Android-ku u xidhin barnaamijka markii shaashaddu damto.
 
-## 5. Badbaadada Lacagta
-- Barnaamijku marna laba jeer ma diro hal **TIX**.
+## 5. Badbaadada Lacagta & Safka FIFO
+- Barnaamijku marna laba jeer ma diro hal **TIX**, wuxuuna joojiyaa fariimaha **ACT-...** (Active Keys) si aan loo wicin.
+- Haddii SMS cusub soo dhaco inta mid hore socdo, wuxuu si nabad ah u galaa **Safka FIFO** (kii soo horreeyay ayaa hor maraya).
 - Haddii natiijada USSD noqoto **Unknown**, si otomaatig ah dib uguma noqdo. Marka hore ka hubi hadhaagaaga eDahab.
-- Wax xog ah oo shaqsiyadeed ama PIN ah lama diro dibadda — barnaamijku wuxuu ku shaqeeyaa **100% Offline**.
+- Wax xog ah oo shaqsiyadeed ama PIN ah lama diro dibadda — barnaamijku wuxuu ku shaqeeyaa **100% Offline** (ma jiro \`INTERNET\` permission).
 `,
   },
   {

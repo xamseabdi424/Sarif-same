@@ -95,6 +95,19 @@ export interface IssuedKeyRecord {
   expiresAt: string;
 }
 
+export interface CallerState {
+  isRunning: boolean;
+  sessionDialCount: number;
+  totalDialCount: number;
+  sessionSentCount: number;
+  sessionSentUsd: number;
+  intervalSeconds: 1 | 2 | 3 | 5 | 10;
+  expressMode: boolean;
+  lastAction: string;
+  lastCalledAt: string | null;
+  stoppedAt: string | null;
+}
+
 export interface UssdTraceStep {
   stepNumber: number;
   label: string;

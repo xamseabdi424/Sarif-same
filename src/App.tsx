@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileCode2,
   History,
@@ -16,11 +16,13 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Square,
   X,
 } from 'lucide-react';
 import {
   ActivationState,
   AppConfig,
+  CallerState,
   IssuedKeyRecord,
   ParseFailureLog,
   ScreenId,
@@ -29,11 +31,13 @@ import {
 } from './lib/types';
 import {
   loadActivation,
+  loadCallerState,
   loadConfig,
   loadFailures,
   loadIssuedKeys,
   loadTransactions,
   saveActivation,
+  saveCallerState,
   saveConfig,
   saveFailures,
   saveIssuedKeys,
@@ -55,6 +59,7 @@ import { OnboardingGate } from './components/OnboardingGate';
 import { AdminPanelScreen } from './components/AdminPanelScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { UserSinglePage } from './components/UserSinglePage';
 
 interface NavItem {
   id: ScreenId;
@@ -96,12 +101,18 @@ export default function App() {
   );
   const [failures, setFailures] = useState<ParseFailureLog[]>(() => loadFailures());
   const [issuedKeys, setIssuedKeys] = useState<IssuedKeyRecord[]>(() => loadIssuedKeys());
+  const [callerState, setCallerState] = useState<CallerState>(() => loadCallerState());
 
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAdminMode, setIsAdminMode] = useState(false);
   const [screen, setScreen] = useState<ScreenId>('dashboard');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const transactionsRef = useRef(transactions);
+  transactionsRef.current = transactions;
+  const configRef = useRef(config);
+  configRef.current = config;
 
   useEffect(() => {
     saveConfig(config);
@@ -122,6 +133,190 @@ export default function App() {
   useEffect(() => {
     saveFailures(failures);
   }, [failures]);
+
+  useEffect(() => {
+    saveCallerState(callerState);
+  }, [callerState]);
+
+  const isTickBusyRef = useRef(false);
+
+  // Automatic Starting Caller loop — strict FIFO + single-flight lock + never retries UNKNOWN
+  useEffect(() => {
+    if (!callerState.isRunning) return;
+
+    const tick = () => {
+      if (isTickBusyRef.current) return;
+      isTickBusyRef.current = true;
+
+      try {
+        const currentTxs = transactionsRef.current;
+        const currentConfig = configRef.current;
+
+        // Sort oldest-first (FIFO) so bursts of SMS are paid fairly in arrival order
+        const pendingQueue = currentTxs
+          .filter(
+            (tx) =>
+              tx.status === 'SMS_DETECTED' ||
+              tx.status === 'VALIDATED' ||
+              tx.status === 'AWAITING_USSD' ||
+              (!currentConfig.requireManualFinalConfirm &&
+                tx.status === 'AWAITING_CONFIRMATION'),
+          )
+          .sort(
+            (a, b) =>
+              new Date(a.processedAt).getTime() - new Date(b.processedAt).getTime(),
+          );
+
+        const nextTx = pendingQueue[0];
+
+        if (!nextTx) {
+          setCallerState((prev) =>
+            prev.isRunning
+              ? {
+                  ...prev,
+                  lastAction:
+                    'FIFO Queue waa madhan yahay (0 waiting) — wuxuu sugayaa SMS cusub.',
+                }
+              : prev,
+          );
+          return;
+        }
+
+        const outcome = runUssdWorkflow({
+          ussdCode: currentConfig.ussdCode,
+          forwardingPhone: currentConfig.forwardingPhone,
+          exchangedUsd: nextTx.exchangedUsd,
+          customerPhone: nextTx.customerPhone,
+          usdBalance: nextTx.usdBalance,
+          hasAdminPin: currentConfig.hasAdminPin,
+          requireManualFinalConfirm: currentConfig.requireManualFinalConfirm,
+          scenario: 'SUCCESS',
+        });
+
+        const nowIso = new Date().toISOString();
+        const traceToSave = callerState.expressMode
+          ? [
+              {
+                stepNumber: 1,
+                label: 'Express Direct USSD',
+                sent: `*${currentConfig.ussdCode.replace('*', '').replace('#', '')}*1*${currentConfig.forwardingPhone}*${nextTx.exchangedUsd}#`,
+                prompt: `Locked recipient ${currentConfig.forwardingPhone} · Queue left: ${Math.max(0, pendingQueue.length - 1)}`,
+                timestamp: nowIso,
+                outcome: outcome.status === 'SUCCESSFUL' ? ('OK' as const) : ('WARNING' as const),
+              },
+              outcome.trace[outcome.trace.length - 1],
+            ].filter(Boolean)
+          : outcome.trace;
+
+        setTransactions((prev) =>
+          prev.map((tx) =>
+            tx.id === nextTx.id
+              ? {
+                  ...tx,
+                  status: outcome.status,
+                  ussdResponse: outcome.finalResponse,
+                  failureReason:
+                    outcome.status === 'FAILED' || outcome.status === 'UNKNOWN'
+                      ? outcome.finalResponse
+                      : null,
+                  trace: traceToSave,
+                }
+              : tx,
+          ),
+        );
+
+        const isSent = outcome.status === 'SUCCESSFUL';
+        const remaining = Math.max(0, pendingQueue.length - 1);
+        setCallerState((prev) => ({
+          ...prev,
+          sessionDialCount: prev.sessionDialCount + 1,
+          totalDialCount: prev.totalDialCount + 1,
+          sessionSentCount: prev.sessionSentCount + (isSent ? 1 : 0),
+          sessionSentUsd: prev.sessionSentUsd + (isSent ? nextTx.exchangedUsd : 0),
+          lastCalledAt: nowIso,
+          lastAction: isSent
+            ? `${prev.expressMode ? 'EXPRESS ' : ''}Dial #${prev.sessionDialCount + 1}: $${nextTx.exchangedUsd.toFixed(2)} → ${currentConfig.forwardingPhone} (SUCCESSFUL · ${remaining} left)`
+            : `Dial #${prev.sessionDialCount + 1}: ${nextTx.tix} → ${outcome.status} (${remaining} left)`,
+        }));
+      } finally {
+        isTickBusyRef.current = false;
+      }
+    };
+
+    tick();
+    const timer = window.setInterval(tick, callerState.intervalSeconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [callerState.isRunning, callerState.intervalSeconds, callerState.expressMode]);
+
+  const handleStartCaller = () => {
+    setConfig((prev) => ({
+      ...prev,
+      ussdAutomationEnabled: true,
+      updatedAt: new Date().toISOString(),
+    }));
+    setCallerState((prev) => ({
+      ...prev,
+      isRunning: true,
+      stoppedAt: null,
+      lastAction: `Starting Caller (${prev.expressMode ? 'Express FIFO' : 'Full 7-Step'}, ${prev.intervalSeconds}s) waa la bilaabay.`,
+    }));
+  };
+
+  const handleStopCaller = () => {
+    const nowIso = new Date().toISOString();
+    setCallerState((prev) => ({
+      ...prev,
+      isRunning: false,
+      stoppedAt: nowIso,
+      lastAction: `Starting Caller waa la joojiyay (${new Date(nowIso).toLocaleTimeString()}).`,
+    }));
+  };
+
+  useEffect(() => {
+    if (!callerState.isRunning) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleStopCaller();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [callerState.isRunning]);
+
+  const handleResetCallerStats = () => {
+    setCallerState((prev) => ({
+      ...prev,
+      sessionDialCount: 0,
+      sessionSentCount: 0,
+      sessionSentUsd: 0,
+      lastAction: 'Tiriyaha session-ka waa la eberyeeyay (Reset to 0).',
+    }));
+  };
+
+  const handleSetCallerInterval = (seconds: 1 | 2 | 3 | 5 | 10) => {
+    setCallerState((prev) => ({ ...prev, intervalSeconds: seconds }));
+  };
+
+  const handleToggleExpressMode = () => {
+    setCallerState((prev) => ({
+      ...prev,
+      expressMode: !prev.expressMode,
+      lastAction: !prev.expressMode
+        ? 'Express Direct Mode ON — steps-ka dhaadheer waa la gaabiyay.'
+        : 'Full 7-Step Safety Mode ON — dhammaan tallaabooyinka waa la qorayaa.',
+    }));
+  };
+
+  const handleRecordRealDial = (code: string) => {
+    const nowIso = new Date().toISOString();
+    setCallerState((prev) => ({
+      ...prev,
+      sessionDialCount: prev.sessionDialCount + 1,
+      totalDialCount: prev.totalDialCount + 1,
+      lastCalledAt: nowIso,
+      lastAction: `Real Dialer #${prev.sessionDialCount + 1}: waxaa la furay ${code}`,
+    }));
+  };
 
   const selectedTx = useMemo(
     () => transactions.find((t) => t.id === selectedTxId) ?? null,
@@ -279,6 +474,80 @@ export default function App() {
     navigateTo('automation');
   };
 
+  const processBatchSms = (sender: string, chunks: string[]) => {
+    const seenTix = new Set(transactions.map((t) => t.tix));
+    const added: TransactionRecord[] = [];
+    const rejected: ParseFailureLog[] = [];
+    const baseMs = Date.now();
+    chunks.forEach((chunk, idx) => {
+      const parsed = parseEdahabSms(chunk, sender, {
+        strictSender: config.strictSenderFilter,
+        allowedSenders: config.allowedSenders,
+        existingTixSet: seenTix,
+      });
+      if (
+        !parsed.valid ||
+        !parsed.tix ||
+        !parsed.exchangedUsd ||
+        !parsed.customerName ||
+        !parsed.customerPhone
+      ) {
+        rejected.push({
+          id: `pf-${baseMs}-${idx}`,
+          timestamp: new Date(baseMs + idx).toISOString(),
+          sender,
+          code: parsed.errorCode ?? 'MALFORMED_STRUCTURE',
+          reason: parsed.errorMessage ?? 'Batch SMS rejected.',
+          snippet: chunk.slice(0, 140),
+        });
+        return;
+      }
+      seenTix.add(parsed.tix);
+      const ts = new Date(baseMs + idx).toISOString();
+      added.push({
+        id: `tx-batch-${baseMs}-${idx}`,
+        tix: parsed.tix,
+        tixPrefix: parsed.tixPrefix ?? 'TX',
+        smsTimestamp: parsed.smsTimestamp ?? null,
+        processedAt: ts,
+        sender,
+        customerName: parsed.customerName,
+        customerPhone: parsed.customerPhone,
+        forwardingPhone: config.forwardingPhone,
+        exchangedUsd: parsed.exchangedUsd,
+        equivalentShilling: parsed.equivalentShilling ?? null,
+        balanceAmount: parsed.balanceAmount ?? null,
+        balanceCurrency: parsed.balanceCurrency ?? 'UNAVAILABLE',
+        usdBalance: parsed.usdBalance ?? null,
+        rawSms: chunk,
+        status: 'AWAITING_USSD',
+        ussdCode: config.ussdCode,
+        ussdResponse: null,
+        failureReason: null,
+        retryCount: 0,
+        duplicateFlag: false,
+        trace: [
+          {
+            stepNumber: 1,
+            label: 'Batch FIFO Queued',
+            sent: null,
+            prompt: `Queued #${idx + 1} · $${parsed.exchangedUsd.toFixed(2)} USD → ${config.forwardingPhone}`,
+            timestamp: ts,
+            outcome: 'OK',
+          },
+        ],
+        source: 'LIVE_PARSER',
+      });
+    });
+    if (added.length > 0) {
+      setTransactions((prev) => [...added, ...prev]);
+    }
+    if (rejected.length > 0) {
+      setFailures((prev) => [...rejected, ...prev]);
+    }
+    return { queued: added.length, rejected: rejected.length };
+  };
+
   const needsOnboarding =
     !isAuthenticated ||
     (!isAdminMode &&
@@ -328,6 +597,80 @@ export default function App() {
           }}
         />
         <OfflineIndicator />
+      </>
+    );
+  }
+
+  // Streamlined single-page design for regular Users (Menu ONLY contains Forwarding + Install/Logout)
+  if (!isAdminMode) {
+    return (
+      <>
+        <UserSinglePage
+          config={config}
+          transactions={transactions}
+          callerState={callerState}
+          onStartCaller={handleStartCaller}
+          onStopCaller={handleStopCaller}
+          onResetCallerStats={handleResetCallerStats}
+          onSetCallerInterval={handleSetCallerInterval}
+          onToggleExpressMode={handleToggleExpressMode}
+          onRecordRealDial={handleRecordRealDial}
+          onUpdateForwardingPhone={(nextPhone) =>
+            handleUpdateConfig({
+              forwardingPhone: nextPhone,
+              forwardingConfigured: true,
+            })
+          }
+          onProcessSmsText={(rawText) => {
+            if (/\bACT-\d{8}-[DA]-[A-F0-9]{16}\b/i.test(rawText)) {
+              return {
+                queued: 0,
+                rejected: 1,
+                message:
+                  'ACT-... waa Active Key (ma aha SMS sarrif Dollar). Dialer lama garaacayo — geli qaybta Activation.',
+              };
+            }
+            const chunks = rawText
+              .split(/(?=Tix\s*:)|\n\s*\n+/)
+              .map((s) => s.trim())
+              .filter((s) => s.length > 10);
+            if (chunks.length === 0) {
+              return {
+                queued: 0,
+                rejected: 0,
+                message: 'SMS sax ah lama helin.',
+              };
+            }
+            const res = processBatchSms('eDahab', chunks);
+            return {
+              ...res,
+              message:
+                res.queued > 0
+                  ? `${res.queued} SMS waa la aqriyay (USD + Hadhaaga) oo lagu daray safka FIFO — marka process-ka socda dhammaado ayaa la garaacayaa${res.rejected > 0 ? ` (${res.rejected} la diiday)` : ''}.`
+                  : `SMS-ka waa la diiday (duplicate ama format khaldan).`,
+            };
+          }}
+          onLogout={() => {
+            handleStopCaller();
+            setIsAuthenticated(false);
+            setIsAdminMode(false);
+          }}
+        />
+        <OfflineIndicator />
+        {callerState.isRunning && (
+          <button
+            type="button"
+            onClick={handleStopCaller}
+            aria-label="Stop Caller immediately"
+            className="fixed top-3 left-1/2 -translate-x-1/2 z-[100] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 active:bg-rose-700 border border-rose-300/60 text-white font-bold text-xs shadow-2xl transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Square className="h-3.5 w-3.5 fill-current shrink-0" />
+            <span>Stop Caller</span>
+            <span className="font-mono text-[11px] font-semibold tabular-nums text-rose-100">
+              · {callerState.sessionDialCount} dials
+            </span>
+          </button>
+        )}
       </>
     );
   }
@@ -404,6 +747,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              handleStopCaller();
               setIsAuthenticated(false);
               setIsAdminMode(false);
             }}
@@ -509,6 +853,9 @@ export default function App() {
               transactions={transactions}
               config={config}
               activation={activation}
+              callerState={callerState}
+              onStartCaller={handleStartCaller}
+              onStopCaller={handleStopCaller}
               onSelectTransaction={handleSelectTransaction}
               onNavigate={navigateTo}
             />
@@ -542,6 +889,7 @@ export default function App() {
                 handleUpdateConfig({ strictSenderFilter: !config.strictSenderFilter })
               }
               onProcessSms={handleProcessSms}
+              onProcessBatchSms={processBatchSms}
               onClearFailures={() => setFailures([])}
             />
           )}
@@ -551,6 +899,13 @@ export default function App() {
               config={config}
               transactions={transactions}
               activeTxId={selectedTxId}
+              callerState={callerState}
+              onStartCaller={handleStartCaller}
+              onStopCaller={handleStopCaller}
+              onResetCallerStats={handleResetCallerStats}
+              onSetCallerInterval={handleSetCallerInterval}
+              onToggleExpressMode={handleToggleExpressMode}
+              onRecordRealDial={handleRecordRealDial}
               onUpdateConfig={handleUpdateConfig}
               onSaveSimulationResult={handleSaveSimulationResult}
             />
@@ -595,6 +950,20 @@ export default function App() {
         </main>
       </div>
       <OfflineIndicator />
+      {callerState.isRunning && (
+        <button
+          type="button"
+          onClick={handleStopCaller}
+          aria-label="Stop Caller immediately"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[100] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 active:bg-rose-700 border border-rose-300/60 text-white font-bold text-xs shadow-2xl transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Square className="h-3.5 w-3.5 fill-current shrink-0" />
+          <span>Stop Caller</span>
+          <span className="font-mono text-[11px] font-semibold tabular-nums text-rose-100">
+            · {callerState.sessionDialCount} dials
+          </span>
+        </button>
+      )}
     </div>
   );
 }

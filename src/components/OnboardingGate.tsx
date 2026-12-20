@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Lock,
   LogIn,
@@ -22,6 +23,7 @@ import {
   verifyActiveKeyOnly,
   verifySecretMatch,
 } from '../lib/crypto';
+import { loadBiometricEnrollment, verifyBiometric } from '../lib/biometric';
 
 export type GateStep = 1 | 2 | 3 | 4;
 
@@ -62,6 +64,10 @@ export function OnboardingGate({
     screenInfo: '',
     timezone: '',
   });
+  const activeBiometricRole = adminModePrompt ? 'admin' : 'user';
+  const enrolledBiometric = loadBiometricEnrollment(activeBiometricRole);
+  const biometricMatchesDevice =
+    !!enrolledBiometric && enrolledBiometric.deviceId === deviceInfo.deviceId;
 
   useEffect(() => {
     let active = true;
@@ -197,6 +203,29 @@ export function OnboardingGate({
       }
     } catch {
       setError('Khalad ayaa dhacay intii la qarinayay password-ka. Mar kale isku day.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBiometricLogin = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await verifyBiometric(activeBiometricRole);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      if (adminModePrompt) {
+        onOpenAdminPanel();
+        return;
+      }
+      if (config.boundDeviceId && config.boundDeviceId !== result.enrollment.deviceId) {
+        setError('Akoonkan wuxuu ku xidhan yahay mobile kale. Mobile-kan lagama geli karo.');
+        return;
+      }
+      advanceAfterLogin(config);
     } finally {
       setBusy(false);
     }
@@ -584,8 +613,22 @@ export function OnboardingGate({
                 <ArrowRight className="h-4 w-4" />
               </button>
 
+              {biometricMatchesDevice && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleBiometricLogin}
+                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#060B14] hover:bg-slate-900 border border-emerald-500/40 text-emerald-300 font-semibold text-sm transition-colors cursor-pointer"
+                >
+                  <Fingerprint className="h-4 w-4" />
+                  Unlock with Face ID / Fingerprint
+                </button>
+              )}
+
               <p className="text-[11px] text-slate-500 text-center">
-                Password-ku wuxuu ku qarsoon yahay AES-256-GCM gudaha device-kaaga · Offline 100%
+                {biometricMatchesDevice
+                  ? 'Face ID / Fingerprint wuxuu ku xidhan yahay mobile-kan · Offline 100%'
+                  : 'Password-ku wuxuu ku qarsoon yahay AES-256-GCM · Face ID / Fingerprint ka daar Menu ama Admin.'}
               </p>
             </form>
           )}

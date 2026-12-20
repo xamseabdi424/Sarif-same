@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Copy, PhoneCall, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { AppConfig, TransactionRecord, UssdSimulationOutcome } from '../lib/types';
+import { Copy, PhoneCall, Play, RotateCcw, ShieldAlert, ShieldCheck, Square } from 'lucide-react';
+import { AppConfig, CallerState, TransactionRecord, UssdSimulationOutcome } from '../lib/types';
 import { runUssdWorkflow } from '../lib/ussdEngine';
 import { StatusText } from './StatusText';
 
@@ -17,12 +17,26 @@ export function AutomationScreen({
   config,
   transactions,
   activeTxId,
+  callerState,
+  onStartCaller,
+  onStopCaller,
+  onResetCallerStats,
+  onSetCallerInterval,
+  onToggleExpressMode,
+  onRecordRealDial,
   onUpdateConfig,
   onSaveSimulationResult,
 }: {
   config: AppConfig;
   transactions: TransactionRecord[];
   activeTxId: string | null;
+  callerState: CallerState;
+  onStartCaller: () => void;
+  onStopCaller: () => void;
+  onResetCallerStats: () => void;
+  onSetCallerInterval: (seconds: 1 | 2 | 3 | 5 | 10) => void;
+  onToggleExpressMode: () => void;
+  onRecordRealDial: (code: string) => void;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onSaveSimulationResult: (txId: string, outcome: UssdSimulationOutcome) => void;
 }) {
@@ -67,8 +81,177 @@ export function AutomationScreen({
     }
   };
 
+  const totalSentCount = transactions.filter((t) => t.status === 'SUCCESSFUL').length;
+  const fifoQueue = transactions
+    .filter(
+      (t) =>
+        t.status === 'SMS_DETECTED' ||
+        t.status === 'VALIDATED' ||
+        t.status === 'AWAITING_USSD' ||
+        (!config.requireManualFinalConfirm && t.status === 'AWAITING_CONFIRMATION'),
+    )
+    .sort((a, b) => new Date(a.processedAt).getTime() - new Date(b.processedAt).getTime());
+  const queuedCount = fifoQueue.length;
+  const nextDirectUssd = fifoQueue[0]
+    ? `*${config.ussdCode.replace('*', '').replace('#', '')}*1*${config.forwardingPhone}*${fifoQueue[0].exchangedUsd}#`
+    : selectedTx
+      ? `*${config.ussdCode.replace('*', '').replace('#', '')}*1*${config.forwardingPhone}*${selectedTx.exchangedUsd}#`
+      : config.ussdCode;
+
   return (
     <div className="space-y-6">
+      {/* Automatic Starting Caller Control Panel */}
+      <div
+        className={`p-6 rounded-xl bg-[#0B1220] border space-y-5 ${
+          callerState.isRunning ? 'border-emerald-500/50' : 'border-slate-800/80'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800/70">
+          <div>
+            <h2 className="text-base font-bold text-white">Starting Caller (FIFO Fast Queue & Counter)</h2>
+            <p className="text-xs text-slate-400 mt-1">
+              {callerState.isRunning
+                ? `${callerState.expressMode ? 'Express Direct' : 'Full 7-Step'} · Every ${callerState.intervalSeconds}s · Oldest SMS first (FIFO) · Target locked to ${config.forwardingPhone}`
+                : `Stopped — Marka SMS badan ku soo dhacaan, safka FIFO ayaa mid mid u diraaya isagoon isku qasmin ama laba jeer dirin.`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleExpressMode}
+              className={`px-3 py-2.5 rounded-lg text-xs font-medium border cursor-pointer whitespace-nowrap ${
+                callerState.expressMode
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#060B14] border-slate-800 text-slate-300'
+              }`}
+            >
+              {callerState.expressMode ? 'Express (Short)' : 'Full 7-Step'}
+            </button>
+
+            <select
+              value={callerState.intervalSeconds}
+              onChange={(e) => onSetCallerInterval(Number(e.target.value) as 1 | 2 | 3 | 5 | 10)}
+              aria-label="Caller interval"
+              className="px-3 py-2.5 rounded-lg bg-[#060B14] border border-slate-800 text-xs text-white font-mono focus:outline-none focus:border-emerald-500/70"
+            >
+              <option value={1}>Every 1s (Burst)</option>
+              <option value={2}>Every 2s (Fast)</option>
+              <option value={3}>Every 3s</option>
+              <option value={5}>Every 5s</option>
+              <option value={10}>Every 10s</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={onStartCaller}
+              disabled={callerState.isRunning}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 disabled:text-emerald-200 text-slate-950 font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {callerState.isRunning ? 'Caller Running' : 'Start Caller'}
+            </button>
+
+            <button
+              type="button"
+              onClick={onStopCaller}
+              disabled={!callerState.isRunning}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500 text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Square className="h-3.5 w-3.5" />
+              Stop Caller
+            </button>
+
+            <button
+              type="button"
+              onClick={onResetCallerStats}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-[#060B14] hover:bg-slate-900 border border-slate-800 text-xs text-slate-300 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Counter
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80">
+            <p className="text-[11px] text-slate-400">Lacag la diray (Total Sent)</p>
+            <p className="mt-1.5 text-2xl font-bold text-emerald-400 font-mono tabular-nums">
+              {totalSentCount}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Session sent: {callerState.sessionSentCount}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80">
+            <p className="text-[11px] text-slate-400">Dialer Count (Tirada Garaaca)</p>
+            <p className="mt-1.5 text-2xl font-bold text-white font-mono tabular-nums">
+              {callerState.sessionDialCount}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              All-time dials: {callerState.totalDialCount}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80">
+            <p className="text-[11px] text-slate-400">Session USD Sent</p>
+            <p className="mt-1.5 text-2xl font-bold text-emerald-300 font-mono tabular-nums">
+              ${callerState.sessionSentUsd.toFixed(2)}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">Locked to {config.forwardingPhone}</p>
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80">
+            <p className="text-[11px] text-slate-400">Queue Waiting</p>
+            <p className="mt-1.5 text-2xl font-bold text-amber-300 font-mono tabular-nums">
+              {queuedCount}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {callerState.isRunning ? 'Active monitor' : 'Paused'}
+            </p>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <p className="text-slate-300 font-mono">
+            {callerState.lastAction}
+            {callerState.lastCalledAt
+              ? ` · Last dial: ${new Date(callerState.lastCalledAt).toLocaleTimeString()}`
+              : ''}
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleCopyValue(nextDirectUssd, 'express-ussd')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#060B14] border border-slate-800 hover:border-slate-600 font-mono text-emerald-300 cursor-pointer whitespace-nowrap"
+            >
+              <Copy className="h-3 w-3" />
+              {copiedField === 'express-ussd' ? 'Copied' : nextDirectUssd}
+            </button>
+            <a
+              href={`tel:${encodeURIComponent(nextDirectUssd)}`}
+              onClick={() => onRecordRealDial(nextDirectUssd)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 font-medium whitespace-nowrap"
+            >
+              <PhoneCall className="h-3 w-3" />
+              1-Tap Dial
+            </a>
+          </div>
+        </div>
+        {fifoQueue.length > 0 && (
+          <div className="pt-2 border-t border-slate-800/60 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+            <span className="font-semibold text-slate-300">Next FIFO Queue:</span>
+            {fifoQueue.slice(0, 5).map((item, i) => (
+              <span key={item.id} className="font-mono text-slate-300 tabular-nums">
+                #{i + 1} {item.tix.slice(-6)} (${item.exchangedUsd.toFixed(2)})
+              </span>
+            ))}
+            {fifoQueue.length > 5 && <span>+{fifoQueue.length - 5} more</span>}
+          </div>
+        )}
+      </div>
+
       {/* Automation Settings Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="p-5 rounded-xl bg-[#0B1220] border border-slate-800/80 flex items-center justify-between gap-4">
@@ -164,6 +347,7 @@ export function AutomationScreen({
           />
           <a
             href={realDialHref}
+            onClick={() => onRecordRealDial(cleanDialCode)}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap"
           >
             <PhoneCall className="h-4 w-4" />

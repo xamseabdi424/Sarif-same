@@ -1,5 +1,5 @@
-import { ArrowUpRight, MessageSquareText, PhoneCall, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { ActivationState, AppConfig, ScreenId, TransactionRecord } from '../lib/types';
+import { ArrowUpRight, MessageSquareText, PhoneCall, Play, ShieldAlert, ShieldCheck, Square } from 'lucide-react';
+import { ActivationState, AppConfig, CallerState, ScreenId, TransactionRecord } from '../lib/types';
 import { StatusText } from './StatusText';
 
 function formatUsd(value: number): string {
@@ -21,12 +21,18 @@ export function DashboardScreen({
   transactions,
   config,
   activation,
+  callerState,
+  onStartCaller,
+  onStopCaller,
   onSelectTransaction,
   onNavigate,
 }: {
   transactions: TransactionRecord[];
   config: AppConfig;
   activation: ActivationState;
+  callerState: CallerState;
+  onStartCaller: () => void;
+  onStopCaller: () => void;
   onSelectTransaction: (id: string) => void;
   onNavigate: (screen: ScreenId) => void;
 }) {
@@ -86,6 +92,51 @@ export function DashboardScreen({
           </div>
         </div>
       )}
+
+      {/* Quick Starting Caller Bar */}
+      <div
+        className={`p-5 rounded-xl bg-[#0B1220] border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          callerState.isRunning ? 'border-emerald-500/45' : 'border-slate-800/80'
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+            <span className="font-semibold text-white">Starting Caller</span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span
+              className={`text-xs font-medium ${
+                callerState.isRunning ? 'text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              {callerState.isRunning ? `Running (${callerState.intervalSeconds}s)` : 'Stopped'}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
+            Dials: {callerState.sessionDialCount} (all-time {callerState.totalDialCount}) · Sent: {successfulCount} · Session USD: ${callerState.sessionSentUsd.toFixed(2)}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onStartCaller}
+            disabled={callerState.isRunning}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/25 disabled:text-emerald-200 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Start Caller
+          </button>
+          <button
+            type="button"
+            onClick={onStopCaller}
+            disabled={!callerState.isRunning}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500 text-white font-semibold text-xs cursor-pointer whitespace-nowrap"
+          >
+            <Square className="h-3.5 w-3.5" />
+            Stop Caller
+          </button>
+        </div>
+      </div>
 
       {/* Primary KPI Grid — single flat elevation, hairline borders */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

@@ -102,6 +102,20 @@ export function parseEdahabSms(
   const warnings: string[] = [];
   const normalizedSms = rawSms.replace(/\r?\n/g, ' ').replace(/\s{2,}/g, ' ').trim();
 
+  // 0. Explicitly block Active Key messages (e.g. ACT-20271220-D-749F4905ACABCA8F)
+  // so license codes can never be confused with an eDahab exchange transfer.
+  if (/\bACT-\d{8}-[DA]-[A-F0-9]{16}\b/i.test(normalizedSms)) {
+    return {
+      valid: false,
+      errorCode: 'MALFORMED_STRUCTURE',
+      errorMessage:
+        'SMS-kan waa Active Key (ACT-...) ee ma aha SMS sarrif Dollar. Dialer lama garaacayo — geli qaybta Activation.',
+      sender,
+      warnings,
+      rawSms,
+    };
+  }
+
   if (!normalizedSms || normalizedSms.length < 20) {
     return {
       valid: false,

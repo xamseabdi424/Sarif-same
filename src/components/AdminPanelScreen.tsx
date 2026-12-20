@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Fingerprint,
   KeyRound,
   LayoutDashboard,
   Link2,
@@ -22,6 +23,11 @@ import {
   TransactionRecord,
 } from '../lib/types';
 import { computeDeviceFingerprint, DeviceFingerprintInfo } from '../lib/crypto';
+import {
+  clearBiometricEnrollment,
+  enrollBiometric,
+  loadBiometricEnrollment,
+} from '../lib/biometric';
 import { downloadAndroidProjectZip } from '../lib/androidProjectBundle';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -89,7 +95,39 @@ export function AdminPanelScreen({
     typeof window !== 'undefined' ? window.location.origin : '';
   const [shareUrl, setShareUrl] = useState(defaultShareUrl);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [adminBio, setAdminBio] = useState(() => loadBiometricEnrollment('admin'));
+  const [userBio, setUserBio] = useState(() => loadBiometricEnrollment('user'));
+  const [bioBusy, setBioBusy] = useState(false);
   const { isInstalled, isInstallable, isIOS } = usePWAInstall();
+
+  const handleToggleAdminBio = async () => {
+    setError(null);
+    setNotice(null);
+    if (adminBio) {
+      clearBiometricEnrollment('admin');
+      setAdminBio(null);
+      setNotice('Face ID / Fingerprint-ka Admin-ka waa laga saaray.');
+      return;
+    }
+    setBioBusy(true);
+    try {
+      const res = await enrollBiometric('admin', config.loginUsername || 'Admin');
+      if (res.ok) {
+        setAdminBio(res.enrollment);
+        setNotice('Face ID / Fingerprint-ka Admin-ka waa lagu xidhay mobile-kan.');
+      } else {
+        setError(res.error);
+      }
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleResetUserBio = () => {
+    clearBiometricEnrollment('user');
+    setUserBio(null);
+    setNotice('Face ID / Fingerprint-ka User-ka waa la tirtiray.');
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -528,6 +566,58 @@ export function AdminPanelScreen({
           <p className="text-[11px] text-slate-500 leading-relaxed">
             Faylka Kotlin (.zip) ku dhis Android Studio si aad u hesho APK toos ah oo leh akhrinta SMS-ka background-ka iyo garaacista USSD 10500# oo toos ah.
           </p>
+        </div>
+      </div>
+
+      {/* Face ID / Fingerprint Security */}
+      <div className="p-6 rounded-xl bg-[#0B1220] border border-slate-800/80 space-y-4">
+        <div className="flex items-center gap-2.5 pb-3 border-b border-slate-800/70">
+          <Fingerprint className="h-4 w-4 text-emerald-400" />
+          <h3 className="text-sm font-semibold text-white">Face ID / Fingerprint Security</h3>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80 flex flex-col justify-between gap-3">
+            <div>
+              <p className="font-semibold text-white">Admin Face ID / Fingerprint</p>
+              <p className="text-slate-400 mt-1">
+                {adminBio
+                  ? `Ku xidhan device-kan (${adminBio.deviceLabel})`
+                  : 'Weli lama xidhin — ku xidh Face ID ama Fingerprint-ka mobile-kan.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={bioBusy}
+              onClick={handleToggleAdminBio}
+              className="px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              {bioBusy
+                ? 'Fadlan sug...'
+                : adminBio
+                  ? 'Ka saar Admin Face ID / Fingerprint'
+                  : 'Enable Admin Face ID / Fingerprint'}
+            </button>
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#060B14] border border-slate-800/80 flex flex-col justify-between gap-3">
+            <div>
+              <p className="font-semibold text-white">User Face ID / Fingerprint</p>
+              <p className="text-slate-400 mt-1">
+                {userBio
+                  ? `Active · ku xidhan ${userBio.deviceLabel}`
+                  : 'User-ku weli ma daarin Face ID / Fingerprint (Menu-giisa ayuu ka daarayaa).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!userBio}
+              onClick={handleResetUserBio}
+              className="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-medium text-xs cursor-pointer"
+            >
+              Reset User Biometric
+            </button>
+          </div>
         </div>
       </div>
 
