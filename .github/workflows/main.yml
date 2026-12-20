@@ -7,18 +7,23 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -26,19 +31,43 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Check Project
+        run: |
+          echo "Checking project files..."
+          ls -la
+          test -f package.json || (echo "package.json not found" && exit 1)
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Capacitor
-        run: npm install @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+        run: npm install --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
 
-      - name: Build Web App
+      - name: Build Web Application
         run: npm run build
 
-      - name: Initialize Android
+      - name: Detect Web Build Folder
         run: |
-          npx cap init "Sarif-same" "com.garoose.sarifsame" --web-dir=dist
-          npx cap add android
+          if [ -d dist ]; then
+            echo "WEB_DIR=dist" >> $GITHUB_ENV
+          elif [ -d build ]; then
+            echo "WEB_DIR=build" >> $GITHUB_ENV
+          else
+            echo "Web build folder not found"
+            exit 1
+          fi
+
+      - name: Initialize Capacitor
+        run: |
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init "Sarif-same" "com.garoose.sarifsame" --web-dir="$WEB_DIR"
+          fi
+
+      - name: Add Android Platform
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
 
       - name: Sync Android
         run: npx cap sync android
@@ -54,3 +83,5 @@ jobs:
         with:
           name: Sarif-same-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
