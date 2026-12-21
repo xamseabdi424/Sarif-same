@@ -1,4 +1,3 @@
-
 name: SARIF-SAME Android APK Builder
 
 on:
@@ -12,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Sarif-same APK
+    name: Build Real Signed Sarif-same APK
     runs-on: ubuntu-latest
 
     steps:
@@ -30,18 +29,16 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Verify Java
-        run: java -version
-
       - name: Verify Project
         run: |
           test -f package.json
-          echo "Project verified"
+          test -d android-native-overlay
+          echo "Project and native Android overlay verified"
 
       - name: Install Dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Install Capacitor
+      - name: Install Capacitor 7
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund \
             @capacitor/core@7 \
@@ -51,44 +48,66 @@ jobs:
       - name: Build Web Application
         run: npm run build
 
-      - name: Detect Web Folder
-        run: |
-          if [ -d dist ]; then
-            echo "WEB_DIR=dist" >> $GITHUB_ENV
-          elif [ -d build ]; then
-            echo "WEB_DIR=build" >> $GITHUB_ENV
-          else
-            echo "ERROR: Web build folder missing"
-            exit 1
-          fi
-
       - name: Configure Capacitor
         run: |
           rm -f capacitor.config.ts capacitor.config.js
-          cat > capacitor.config.json <<EOF
+          cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.garoose.sarifsame",
-            "appName": "Sarif-same",
-            "webDir": "$WEB_DIR"
+            "appName": "SARIF SAME",
+            "webDir": "dist",
+            "android": {
+              "allowMixedContent": false,
+              "captureInput": true
+            }
           }
           EOF
 
       - name: Add Android Platform
         run: npx cap add android
 
-      - name: Sync Android
+      - name: Inject Real Native Android Permissions, SMS Receiver, USSD & Biometric Bridge
+        run: |
+          cp android-native-overlay/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp -r android-native-overlay/res/* android/app/src/main/res/
+          cp -r android-native-overlay/java/* android/app/src/main/java/
+          node -e "
+            const fs = require('fs');
+            const p = 'android/app/build.gradle';
+            let g = fs.readFileSync(p, 'utf8');
+            if (!g.includes('androidx.biometric:biometric')) {
+              g = g.replace('dependencies {', 'dependencies {\n    implementation \"androidx.biometric:biometric:1.1.0\"');
+              fs.writeFileSync(p, g);
+            }
+          "
+
+      - name: Apply SARIF SAME App Icon
+        run: |
+          if [ -f public/pwa-512x512.png ] && command -v convert >/dev/null 2>&1; then
+            for spec in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+              dir="${spec%%:*}"
+              sz="${spec##*:}"
+              mkdir -p "android/app/src/main/res/mipmap-$dir"
+              convert public/pwa-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/mipmap-$dir/ic_launcher.png"
+              convert public/pwa-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/mipmap-$dir/ic_launcher_round.png"
+              convert public/pwa-512x512.png -resize "${sz}x${sz}" "android/app/src/main/res/mipmap-$dir/ic_launcher_foreground.png"
+            done
+          fi
+
+      - name: Sync Android Project
         run: npx cap sync android
 
-      - name: Build Release APK
+      - name: Build Signed Installable Android APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../SARIF-SAME-v1.0.apk
 
-      - name: Upload APK
+      - name: Upload Installable APK
         uses: actions/upload-artifact@v4
         with:
           name: SARIF-SAME-ANDROID-APK
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: SARIF-SAME-v1.0.apk
           if-no-files-found: error
           retention-days: 30

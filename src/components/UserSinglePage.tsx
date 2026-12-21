@@ -22,6 +22,15 @@ import {
 } from '../lib/biometric';
 import { StatusText } from './StatusText';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  getNativePermissionStatus,
+  isNativeAndroidApk,
+  nativeDialUssd,
+  openNativeAccessibilitySettings,
+  requestAllNativePermissions,
+  requestNativeBatteryUnrestricted,
+  type NativePermissionStatus,
+} from '../lib/androidBridge';
 
 function formatUsd(value: number): string {
   return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -63,6 +72,14 @@ export function UserSinglePage({
   const [bioEnrolled, setBioEnrolled] = useState(() => !!loadBiometricEnrollment('user'));
   const [bioNotice, setBioNotice] = useState<string | null>(null);
   const [bioBusy, setBioBusy] = useState(false);
+  const [isAndroidApk] = useState(() => isNativeAndroidApk());
+  const [nativePerms, setNativePerms] = useState<NativePermissionStatus | null>(() =>
+    getNativePermissionStatus(),
+  );
+
+  const refreshNativePerms = () => {
+    setNativePerms(getNativePermissionStatus());
+  };
 
   const handleToggleBiometric = async () => {
     setBioNotice(null);
@@ -108,6 +125,9 @@ export function UserSinglePage({
   const handleOpenMenu = () => {
     setForwardingDraft(config.forwardingPhone);
     setForwardingNotice(null);
+    if (isAndroidApk) {
+      refreshNativePerms();
+    }
     setMenuOpen(true);
   };
 
@@ -306,9 +326,53 @@ export function UserSinglePage({
                   <p className="text-[11px] text-emerald-300 leading-relaxed">{bioNotice}</p>
                 )}
               </div>
-              <div className="flex justify-center">
-                <PWAInstallButton variant="default" />
-              </div>
+              {isAndroidApk && (
+                <div className="p-3.5 rounded-xl bg-[#050911] border border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-200">Android Permissions</span>
+                    <span className="text-[11px] font-mono text-emerald-400">
+                      {nativePerms?.receiveSms && nativePerms?.callPhone ? 'Ready' : 'Action Needed'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 space-y-1 font-mono">
+                    <p>SMS: {nativePerms?.receiveSms ? 'Allowed' : 'Off'} · Call: {nativePerms?.callPhone ? 'Allowed' : 'Off'}</p>
+                    <p>Accessibility: {nativePerms?.accessibilityEnabled ? 'On' : 'Off'} · Battery: {nativePerms?.batteryUnrestricted ? 'Unrestricted' : 'Limited'}</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        requestAllNativePermissions();
+                        setTimeout(refreshNativePerms, 1200);
+                      }}
+                      className="w-full py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-xs font-medium text-emerald-300 cursor-pointer"
+                    >
+                      Oggolow SMS & Call
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openNativeAccessibilitySettings()}
+                        className="py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-white cursor-pointer"
+                      >
+                        Accessibility
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestNativeBatteryUnrestricted()}
+                        className="py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-white cursor-pointer"
+                      >
+                        Battery
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {!isAndroidApk && (
+                <div className="flex justify-center">
+                  <PWAInstallButton variant="default" />
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -455,14 +519,29 @@ export function UserSinglePage({
             {copiedUssd && <p className="text-[10px] text-emerald-400 mt-0.5">Copied</p>}
           </div>
 
-          <a
-            href={`tel:${encodeURIComponent(expressUssd)}`}
-            onClick={() => onRecordRealDial(expressUssd)}
-            className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold whitespace-nowrap shrink-0"
-          >
-            <PhoneCall className="h-4 w-4" />
-            Dial Now
-          </a>
+          {isAndroidApk ? (
+            <button
+              type="button"
+              onClick={() => {
+                const res = nativeDialUssd(expressUssd, true);
+                onRecordRealDial(expressUssd);
+                setSmsFeedback(res.message);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <PhoneCall className="h-4 w-4" />
+              Dial Now
+            </button>
+          ) : (
+            <a
+              href={`tel:${encodeURIComponent(expressUssd)}`}
+              onClick={() => onRecordRealDial(expressUssd)}
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold whitespace-nowrap shrink-0"
+            >
+              <PhoneCall className="h-4 w-4" />
+              Dial Now
+            </a>
+          )}
         </section>
 
         {/* Quick SMS Reader & Batch Paste */}

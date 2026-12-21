@@ -1,4 +1,5 @@
 import { EncryptedBlob } from './types';
+import { getNativeDeviceId } from './androidBridge';
 
 /**
  * Local cryptographic utilities backed by Web Crypto API (AES-GCM 256-bit + HMAC-SHA256).
@@ -150,6 +151,15 @@ function syncHashHex48(input: string): string {
 }
 
 export function getOrCreateDeviceId(): string {
+  const native = getNativeDeviceId();
+  if (native) {
+    try {
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, native.deviceId);
+    } catch {
+      // ignore storage errors
+    }
+    return native.deviceId;
+  }
   const { signal } = buildDeviceSignalString();
   const cached = (() => {
     try {
@@ -169,6 +179,22 @@ export function getOrCreateDeviceId(): string {
 
 export async function computeDeviceFingerprint(): Promise<DeviceFingerprintInfo> {
   const details = buildDeviceSignalString();
+  const native = getNativeDeviceId();
+  if (native) {
+    try {
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, native.deviceId);
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      deviceId: native.deviceId,
+      deviceLabel: native.deviceLabel,
+      osName: 'Android (Native APK)',
+      browserName: 'SARIF SAME APK',
+      screenInfo: details.screenInfo,
+      timezone: details.timezone,
+    };
+  }
   let id: string;
   try {
     if (typeof crypto !== 'undefined' && crypto.subtle) {

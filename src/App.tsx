@@ -60,6 +60,12 @@ import { AdminPanelScreen } from './components/AdminPanelScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { UserSinglePage } from './components/UserSinglePage';
+import {
+  flushPendingNativeSms,
+  isNativeAndroidApk,
+  nativeDialUssd,
+  subscribeNativeSms,
+} from './lib/androidBridge';
 
 interface NavItem {
   id: ScreenId;
@@ -182,6 +188,48 @@ export default function App() {
           return;
         }
 
+        const nowIso = new Date().toISOString();
+        const ussdBase = currentConfig.ussdCode.replace('*', '').replace('#', '');
+        const expressCode = `*${ussdBase}*1*${currentConfig.forwardingPhone}*${nextTx.exchangedUsd}#`;
+        const codeToDial = callerState.expressMode ? expressCode : currentConfig.ussdCode;
+
+        // Inside the real Android APK, dial via native ACTION_CALL and NEVER fake SUCCESSFUL
+        if (isNativeAndroidApk()) {
+          const dialRes = nativeDialUssd(codeToDial, true);
+          const remaining = Math.max(0, pendingQueue.length - 1);
+          setTransactions((prev) =>
+            prev.map((tx) =>
+              tx.id === nextTx.id
+                ? {
+                    ...tx,
+                    status: 'UNKNOWN',
+                    ussdCode: codeToDial,
+                    ussdResponse: dialRes.message,
+                    failureReason: 'Wicitaan toos ah ayaa la diray — hubi jawaabta eDahab (lama auto-retry-garaynayo).',
+                    trace: [
+                      {
+                        stepNumber: 1,
+                        label: dialRes.mode === 'CALL' ? 'Android Direct USSD Call' : 'Android Dialer Opened',
+                        sent: codeToDial,
+                        prompt: dialRes.message,
+                        timestamp: nowIso,
+                        outcome: dialRes.ok ? ('OK' as const) : ('WARNING' as const),
+                      },
+                    ],
+                  }
+                : tx,
+            ),
+          );
+          setCallerState((prev) => ({
+            ...prev,
+            sessionDialCount: prev.sessionDialCount + 1,
+            totalDialCount: prev.totalDialCount + 1,
+            lastCalledAt: nowIso,
+            lastAction: `Dial #${prev.sessionDialCount + 1}: ${codeToDial} (${remaining} left)`,
+          }));
+          return;
+        }
+
         const outcome = runUssdWorkflow({
           ussdCode: currentConfig.ussdCode,
           forwardingPhone: currentConfig.forwardingPhone,
@@ -193,13 +241,12 @@ export default function App() {
           scenario: 'SUCCESS',
         });
 
-        const nowIso = new Date().toISOString();
         const traceToSave = callerState.expressMode
           ? [
               {
                 stepNumber: 1,
                 label: 'Express Direct USSD',
-                sent: `*${currentConfig.ussdCode.replace('*', '').replace('#', '')}*1*${currentConfig.forwardingPhone}*${nextTx.exchangedUsd}#`,
+                sent: expressCode,
                 prompt: `Locked recipient ${currentConfig.forwardingPhone} · Queue left: ${Math.max(0, pendingQueue.length - 1)}`,
                 timestamp: nowIso,
                 outcome: outcome.status === 'SUCCESSFUL' ? ('OK' as const) : ('WARNING' as const),
@@ -547,6 +594,34 @@ export default function App() {
     }
     return { queued: added.length, rejected: rejected.length };
   };
+
+  const processBatchSmsRef = useRef(processBatchSms);
+  processBatchSmsRef.current = processBatchSms;
+
+  // Receive real incoming eDahab SMS from native Android EdahabSmsReceiver
+  useEffect(() => {
+    if (!isNativeAndroidApk()) return;
+
+    const ingestNative = (sender: string, body: string) => {
+      const trimmed = body.trim();
+      if (!trimmed || /\bACT-\d{8}-[DA]-[A-F0-9]{16}\b/i.test(trimmed)) return;
+      processBatchSmsRef.current(sender || 'eDahab', [trimmed]);
+    };
+
+    // Flush SMS that arrived while the app was closed/backgrounded
+    const buffered = flushPendingNativeSms();
+    for (const sms of buffered) {
+      ingestNative(sms.sender, sms.body);
+    }
+
+    const unsubscribe = subscribeNativeSms((sms) => {
+      ingestNative(sms.sender, sms.body);
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, []);
 
   const needsOnboarding =
     !isAuthenticated ||

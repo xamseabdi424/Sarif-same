@@ -1,4 +1,9 @@
 import { computeDeviceFingerprint } from './crypto';
+import {
+  getNativePermissionStatus,
+  isNativeAndroidApk,
+  nativeAuthenticateBiometric,
+} from './androidBridge';
 
 export type BiometricRole = 'user' | 'admin';
 
@@ -44,6 +49,10 @@ function randomChallenge(length = 32): Uint8Array<ArrayBuffer> {
 }
 
 export async function isBiometricAvailable(): Promise<boolean> {
+  if (isNativeAndroidApk()) {
+    const status = getNativePermissionStatus();
+    return Boolean(status?.biometricAvailable);
+  }
   if (
     typeof window === 'undefined' ||
     typeof window.PublicKeyCredential === 'undefined' ||
@@ -114,6 +123,30 @@ export async function enrollBiometric(
       error:
         'Mobile-kan ama browser-kan kuma xidhna Face ID / Fingerprint (ama waxaad ku jirtaa iframe). Ku fur link-ga tooska ah ee mobile-kaaga.',
     };
+  }
+
+  if (isNativeAndroidApk()) {
+    const promptRes = await nativeAuthenticateBiometric(
+      'SARIF SAME — Xidh Face ID / Faraha',
+      'Xaqiiji aqoonsigaaga si aad ugu xidho mobile-kan',
+    );
+    if (!promptRes.ok) {
+      return {
+        ok: false,
+        error: promptRes.error ?? 'Face ID / Fingerprint lama diiwaangelin.',
+      };
+    }
+    const liveDevice = await computeDeviceFingerprint();
+    const enrollment: BiometricEnrollment = {
+      role,
+      credentialId: `android-native:${role}:${liveDevice.deviceId}`,
+      deviceId: liveDevice.deviceId,
+      deviceLabel: liveDevice.deviceLabel,
+      username: username || role,
+      enrolledAt: new Date().toISOString(),
+    };
+    saveBiometricEnrollment(enrollment);
+    return { ok: true, enrollment };
   }
 
   try {
@@ -196,6 +229,22 @@ export async function verifyBiometric(
         ok: false,
         error: 'Face ID / Fingerprint-kan wuxuu ku xidhan yahay mobile kale.',
       };
+    }
+
+    if (isNativeAndroidApk()) {
+      const promptRes = await nativeAuthenticateBiometric(
+        'SARIF SAME — Fur App-ka',
+        role === 'admin'
+          ? 'Xaqiiji Face ID ama Farahaaga (Admin)'
+          : 'Xaqiiji Face ID ama Farahaaga',
+      );
+      if (!promptRes.ok) {
+        return {
+          ok: false,
+          error: promptRes.error ?? 'Xaqiijinta Face ID / Fingerprint way fashilantay.',
+        };
+      }
+      return { ok: true, enrollment };
     }
 
     const assertion = (await navigator.credentials.get({

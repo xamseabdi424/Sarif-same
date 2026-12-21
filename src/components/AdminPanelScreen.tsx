@@ -92,7 +92,7 @@ export function AdminPanelScreen({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const defaultShareUrl =
-    typeof window !== 'undefined' ? window.location.origin : '';
+    'https://github.com/xamseabdi424/Sarif-same/releases/download/v1.0.0.0/app-release-unsigned.apk';
   const [shareUrl, setShareUrl] = useState(defaultShareUrl);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [adminBio, setAdminBio] = useState(() => loadBiometricEnrollment('admin'));
@@ -154,15 +154,15 @@ export function AdminPanelScreen({
   };
 
   const cleanShareUrl = shareUrl.trim() || defaultShareUrl;
-  const shareMessage = `Fur app-ka SARIF SAME (eDahab Exchange) halkan: ${cleanShareUrl}`;
+  const shareMessage = `Kala soo deg APK-ga SARIF SAME (eDahab Exchange) halkan: ${cleanShareUrl}`;
   const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
 
   const handleNativeShare = async () => {
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: 'SARIF SAME',
-          text: 'Fur app-ka SARIF SAME (eDahab Exchange):',
+          title: 'SARIF SAME APK',
+          text: 'Kala soo deg APK-ga SARIF SAME (eDahab Exchange):',
           url: cleanShareUrl,
         });
         return;
@@ -171,7 +171,7 @@ export function AdminPanelScreen({
       }
     }
     await handleCopy(cleanShareUrl, 'share-url');
-    setNotice('Link-ga app-ka waa la nuqulay (copied). Hadda u dir adeegsadayaasha.');
+    setNotice('Link-ga APK-ga waa la nuqulay (copied). Hadda u dir adeegsadayaasha.');
   };
 
   const handleDownloadAndroidZip = async () => {
@@ -486,7 +486,7 @@ export function AdminPanelScreen({
                 onClick={() => setShareUrl(defaultShareUrl)}
                 className="text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer"
               >
-                Isticmaal link-ga hadda
+                Ku celi link-ga APK
               </button>
             </div>
             <input
@@ -551,6 +551,15 @@ export function AdminPanelScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={cleanShareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
+            >
+              <Download className="h-4 w-4" />
+              Download APK
+            </a>
             <PWAInstallButton variant="default" />
             <button
               type="button"

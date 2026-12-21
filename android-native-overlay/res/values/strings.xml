@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SARIF SAME</string>
+    <string name="title_activity_main">SARIF SAME</string>
+    <string name="package_name">com.garoose.sarifsame</string>
+    <string name="custom_url_scheme">com.garoose.sarifsame</string>
+    <string name="ussd_accessibility_description">Waxay caawisaa buuxinta menu-ga USSD ee eDahab (10500#) si otomaatig ah iyadoo la ilaalinayo lambarka Forwarding Phone.</string>
+</resources>
